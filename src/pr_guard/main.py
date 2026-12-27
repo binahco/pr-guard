@@ -12,27 +12,25 @@ from llm_client import LlmClient, ReplayProvider
 from llm_client.providers.opencode_cli import OpenCodeCLI
 from test_kit import EvalDataset, run
 
-from .narrate import DEFAULT_DATASET, DEFAULT_MODEL, ROOT, build_client, judge_for, suggest
+from .narrate import DEFAULT_DATASET, DEFAULT_MODEL, MAX_NOTES, ROOT, build_client, judge_for, summarize
 from .report import MARKER, render, render_clean
-from .scan import scan
+from .review import inspect
 
 
 def review(ref: PullRequestRef, github: GitHubClient, llm: LlmClient, *, post: bool) -> tuple[int, str]:
     """(código de salida, texto para la terminal). 0 sin hallazgos, 1 con hallazgos."""
-    changes = github.pull_changes(ref)
-    hits = scan(changes)
-    seen = {"commits": len(changes.history), "unreadable": changes.unreadable}
-    if hits:
-        body = render(hits, note=suggest(llm, hits), **seen)
+    found = inspect(ref, github.pull_files(ref), github)
+    if found.issues:
+        notes = [(r.path, note) for r in found.rewrites[:MAX_NOTES] if (note := summarize(llm, r))]
+        body = render(found, notes)
         if not post:
             return 1, f"{body}\n\n(ensayo: no se publicó nada; añade --post)"
-        return 1, f"{len(hits)} hallazgo(s); comentario en {github.upsert_comment(ref, body, marker=MARKER)}"
-    text = f"{ref}: sin hallazgos en el resultado ni en {seen['commits']} commit(s)"
-    if changes.unreadable:
-        text += f"; {len(changes.unreadable)} binario(s) sin revisar"
+        url = github.upsert_comment(ref, body, marker=MARKER)
+        return 1, f"{len(found.issues)} hallazgo(s); comentario en {url}"
+    text = f"{ref}: sin hallazgos en {found.prompts} prompt(s) y {found.datasets} dataset(s)"
     # Solo se comenta un PR limpio para corregir un aviso anterior.
     if post and github.find_comment(ref, MARKER) is not None:
-        url = github.upsert_comment(ref, render_clean(**seen), marker=MARKER)
+        url = github.upsert_comment(ref, render_clean(found), marker=MARKER)
         text += f"; comentario anterior actualizado en {url}"
     return 0, text
 
@@ -52,7 +50,7 @@ def _evaluate(provider) -> tuple[int, int, bool]:
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description="pr-guard: busca claves y secretos en un pull request.")
+    parser = argparse.ArgumentParser(description="pr-guard: revisa los cambios de prompts de un pull request.")
     sub = parser.add_subparsers(dest="command", required=True)
     review_cmd = sub.add_parser("review", help="revisa un PR")
     review_cmd.add_argument("pr", help="owner/repo#N o la URL del PR")

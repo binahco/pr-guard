@@ -1,6 +1,7 @@
-"""El único LLM de pr-guard: una sugerencia sobre hallazgos ya decididos.
+"""El único LLM de pr-guard: resume qué cambia en el texto de un prompt.
 
-Al modelo no le llegan valores, rutas ni nombre del repo: tipo, clase de archivo y estado.
+Los hallazgos ya están decididos. El texto del PR no es de fiar: se le quitan los
+secretos antes de enviarlo y la respuesta se limpia antes de publicarla.
 """
 
 from __future__ import annotations
@@ -8,20 +9,23 @@ from __future__ import annotations
 import re
 import sys
 from collections.abc import Callable
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 import yaml
 from cache_ratelimit import CachedProvider, RateLimiter, RealClock, ThrottledProvider
 from llm_client import CompletionRequest, CompletionResult, LlmClient, Span
 from pydantic import BaseModel, Field
 from schema_validate import SchemaRegistry
+from secure_base import sanitize_for_prompt
 from test_kit import EvalCase
 
-from .scan import LABELS, Hit
+from .review import Rewrite
 
 DEFAULT_MODEL = "opencode/big-pickle"
-SCHEMA_ID = "triage-note-v1"
-PROMPT_ID = "secret-triage-generator"
+SCHEMA_ID = "change-note-v1"
+PROMPT_ID = "prompt-change-summarizer"
+MAX_CHARS = 6000
+MAX_NOTES = 3
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_PROMPT = ROOT / "prompts" / f"{PROMPT_ID}.md"
 DEFAULT_DATASET = ROOT / "evals" / f"{PROMPT_ID}.jsonl"
@@ -29,7 +33,7 @@ SPANS = ROOT / "spans" / "pr-guard.jsonl"
 TAGS = ["pr-guard", "week-27"]
 
 
-class TriageNote(BaseModel):
+class ChangeNote(BaseModel):
     summary: str = Field(min_length=1, max_length=400)
 
 
@@ -42,28 +46,15 @@ def load_prompt(path: Path = DEFAULT_PROMPT) -> tuple[str, str, str]:
 def render_prompt(prompt_id: str, prompt_version: str, variables: dict) -> list[dict]:
     _, _, body = load_prompt()
     system = body.split("## Sistema\n", 1)[1].split("## Usuario\n", 1)[0].strip()
-    user = body.split("## Usuario\n", 1)[1].strip().format(facts=variables["facts"])
+    user = body.split("## Usuario\n", 1)[1].strip().format(before=variables["before"], after=variables["after"])
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
 
-def _file_class(path: str) -> str:
-    p = PurePosixPath(path.lower())
-    if {"tests", "test", "fixtures"} & set(p.parts) or p.name.startswith("test_"):
-        return "prueba"
-    if p.suffix in (".md", ".rst", ".txt"):
-        return "documentación"
-    if p.name.startswith(".env") or p.suffix in (".yml", ".yaml", ".toml", ".json", ".ini", ".cfg"):
-        return "configuración"
-    return "código"
-
-
-def facts_for(hits: list[Hit]) -> str:
-    lines = [
-        f"- tipo: {LABELS[h.type]}; archivo de {_file_class(h.path)}; "
-        + ("en el resultado del PR" if h.commit is None else "solo en el historial")
-        for h in hits[:30]
-    ]
-    return "\n".join([f"Hallazgos: {len(hits)}.", *lines])
+def variables_for(rewrite: Rewrite) -> dict:
+    return {
+        "before": sanitize_for_prompt(rewrite.before).text[:MAX_CHARS],
+        "after": sanitize_for_prompt(rewrite.after).text[:MAX_CHARS],
+    }
 
 
 def build_client(inner_provider, *, clock=None, span_file: Path = SPANS) -> LlmClient:
@@ -73,7 +64,7 @@ def build_client(inner_provider, *, clock=None, span_file: Path = SPANS) -> LlmC
         RateLimiter(rpm=60, burst=5, clock=clock),
     )
     registry = SchemaRegistry()
-    registry.register(SCHEMA_ID, TriageNote)
+    registry.register(SCHEMA_ID, ChangeNote)
 
     def emit(span: Span, _result) -> None:
         span_file.parent.mkdir(parents=True, exist_ok=True)
@@ -111,13 +102,13 @@ def _plain(text: str) -> str:
     return " ".join(re.sub(r"[@<>\[\]`|]", "", text).split())
 
 
-def suggest(client: LlmClient, hits: list[Hit]) -> str | None:
-    """Si el modelo falla, el aviso sale igual, sin sugerencia."""
+def summarize(client: LlmClient, rewrite: Rewrite) -> str | None:
+    """Si el modelo falla, el aviso sale igual, sin resumen."""
     try:
-        result = client.complete(_request(load_prompt()[1], {"facts": facts_for(hits)}))
+        result = client.complete(_request(load_prompt()[1], variables_for(rewrite)))
         if not result.validation.ok:
             raise ValueError("; ".join(result.validation.errors))
         return _plain(result.parsed.summary) or None
-    except Exception as exc:  # noqa: BLE001 — un fallo del modelo no puede callar un secreto
-        print(f"pr-guard: sin sugerencia del modelo ({type(exc).__name__})", file=sys.stderr)
+    except Exception as exc:  # noqa: BLE001 — un fallo del modelo no puede callar un hallazgo
+        print(f"pr-guard: sin resumen del modelo ({type(exc).__name__})", file=sys.stderr)
         return None

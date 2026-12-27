@@ -1,7 +1,7 @@
 [project]
 name = "llm-pr-guard"
 version = "0.1.0"
-description = "pr-guard: revisa un pull request en busca de claves y secretos y deja un comentario — nace con gh-app (semana 27)."
+description = "pr-guard: revisa los cambios de prompts de un pull request y deja un comentario — nace con gh-app (semana 27)."
 requires-python = ">=3.12"
 dependencies = [
     "llm-dev-core",

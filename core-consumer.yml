@@ -1,0 +1,21 @@
+# Manifest del consumidor. Contrato e inventario a la vez (ARCHITECTURE.md §2.1).
+week: 27
+name: pr-guard
+core_version: 1.7.0
+
+reused_modules:
+  - llm-client
+  - schema-validate
+  - secure-base
+  - test-kit
+  - cache-ratelimit
+  - gh-app
+
+new_surface:
+  - "seed de gh-app (C15, sem. 27): leer un pull request (resultado y cada commit) y un comentario que se actualiza"
+  - "revisión de secretos sobre líneas añadidas, con lo borrado que sigue en el historial señalado aparte"
+
+estimated_new_surface: 30
+
+# Presupuesto máximo de evals en USD por semana (ARCHITECTURE.md §8.1).
+eval_budget_usd: 2.0

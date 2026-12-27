@@ -1,0 +1,25 @@
+[project]
+name = "llm-pr-guard"
+version = "0.1.0"
+description = "pr-guard: revisa un pull request en busca de claves y secretos y deja un comentario — nace con gh-app (semana 27)."
+requires-python = ">=3.12"
+dependencies = [
+    "llm-dev-core",
+    "PyYAML>=6,<7",
+]
+
+[tool.uv.sources]
+llm-dev-core = { path = "../llm-dev-core", editable = true }
+
+[project.scripts]
+pr-guard = "pr_guard.main:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/pr_guard"]
+
+[dependency-groups]
+dev = ["pytest>=8,<9"]
